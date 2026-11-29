@@ -109,16 +109,20 @@ case "$PRODUCT" in
             export KB_TOUCH_NOMIRRORX=1 KB_TOUCH_MIRRORY=1
         fi ;;
 esac
-# E-ink refresh waveforms for the NXP panels (Forma "dragon" / mxc1650 & mx6sl boards).
-# The default partial waveform is AUTO ("let the controller pick"), which is well-behaved
-# on the MediaTek boards the browser was tuned on but ghosts badly on these: every frame of
-# a menu slide-in or big update stays visible as a ghost copy. Use the non-flashing
-# grayscale waveform for ordinary and page-sized updates, and flash-clean sooner.
+# E-ink refresh waveforms for the NXP panels (Forma "dragon", "frost", mxc1650 & mx6sl
+# boards). The default partial waveform is AUTO ("let the controller pick"), which is
+# well-behaved on the MediaTek boards the browser was tuned on but ghosts badly on these:
+# every frame of a menu slide-in or the keyboard's first paint stays visible as a ghost
+# copy. Use the non-flashing grayscale waveform for ordinary and page-sized updates, and
+# flash-clean sooner.
 case "$PRODUCT/$PLATFORM" in
-    dragon*|*mxc1650*|*mx6sl*)
+    dragon*|frost*|*mxc1650*|*mx6sl*|*mk7*)
         export KB_WF_PARTIAL="${KB_WF_PARTIAL:-GL16}"
         export KB_WF_PAGE="${KB_WF_PAGE:-GL16}"
         export KB_FULL_EVERY_PARTIALS="${KB_FULL_EVERY_PARTIALS:-6}"
+        # While these panels are new territory, log the refresh calls so the next log
+        # shows which waveform each screen change used (harmless; log self-trims).
+        export KB_EINK_LOG="${KB_EINK_LOG:-1}"
         ;;
 esac
 export KB_HOME="${KB_HOME:-https://lite.duckduckgo.com/lite/}"
