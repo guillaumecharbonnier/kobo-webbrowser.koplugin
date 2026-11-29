@@ -946,6 +946,21 @@ function KoboWebBrowser:deviceEnv()
         env.KB_SOC = d:isMTK() and "mtk" or d:isSunxi() and "sunxi" or d:isMk7() and "nxp-mk7" or "nxp"
         if type(d.display_dpi) == "number" then env.KB_DPI = tostring(d.display_dpi) end
         if d:hasColorScreen() then env.KB_COLOR = "1" end
+        -- Starting page zoom for the browser. It otherwise uses 2.0 * KB_DPI/300, tuned
+        -- for the 300 dpi Clara BW: on a big low-dpi panel (Forma) that yields a CSS layout
+        -- width ~2x the ~536 px WebKit and the CSS fix-ups are built for, so responsive
+        -- sites pick a broken desktop layout. Pin the zoom so the CSS width matches the
+        -- Clara's 536 px (this also re-aligns csscompat's hardcoded 536x724 viewport). Only
+        -- fires when the natural width is far too wide, so it is a no-op on the 300 dpi
+        -- models. Sleep-restore overrides it through extra.env.KB_RESTORE_ZOOM (launch()).
+        local pw = math.min(Device.screen:getWidth(), Device.screen:getHeight())  -- portrait, rotation-stable
+        local dpi = d.display_dpi
+        if pw >= 200 and type(dpi) == "number" and dpi >= 100 and dpi <= 600 then
+            local scale = (dpi == 300) and 1.0 or (dpi / 300)        -- mirrors uiscale.h kbUiScale()
+            if pw / (2.0 * scale) > 700 then                          -- natural CSS width far too wide
+                env.KB_RESTORE_ZOOM = string.format("%.2f", math.max(1.0, math.min(3.5, pw / 536)))
+            end
+        end
         if type(d.touch_dev) == "string" and d.touch_dev ~= "" then env.KB_TOUCH_DEV = d.touch_dev end
         if d.touch_switch_xy == false then env.KB_TOUCH_NOSWAP = "1" end
         if d.touch_mirrored_x == false then env.KB_TOUCH_NOMIRRORX = "1" end
