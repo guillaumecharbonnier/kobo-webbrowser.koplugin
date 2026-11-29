@@ -1275,18 +1275,32 @@ function KoboWebBrowser:startLiveKeyboard(kind, VirtualKeyboard)
     -- when a tap lands above it (the text is already in the field).
     local Screen = Device.screen
     local kb_h = kbd.dimen and kbd.dimen.h or kbd.height or 0
+    local opened_at = os.time()
     local orig_gesture = kbd.onGesture
     kbd.onGesture = function(w, ev)
         if orig_gesture and orig_gesture(w, ev) then return true end
         if ev and ev.ges == "tap" and ev.pos and ev.pos.y < Screen:getHeight() - kb_h then
+            -- The tap that opened this keyboard lands late: the poll that notices the request
+            -- takes ~0.4 s, so the gesture ends on the keyboard we just showed. For the first
+            -- two seconds a tap above the keyboard is only swallowed, never taken as "done"
+            -- (that suicide-the-moment-it-is-born was why it never appeared).
+            if os.time() - opened_at < 2 then return true end
             finish("done")
             return true
         end
     end
     self.kbd_dialog = session
-    UIManager:show(kbd)
+    -- Tell the browser before showing: it repaints only above the keyboard from now on, so
+    -- its last full-screen paint cannot land after the keyboard's and erase the keys.
     send("live\t" .. tostring(kb_h))
+    UIManager:show(kbd)
     logger.info("KoboWebBrowser: live keyboard,", kind, "height", kb_h)
+    -- If the browser's final paint still raced the keyboard's, its keys are painted over:
+    -- once the dust settles, repaint the whole keyboard (no-op when already closed).
+    UIManager:scheduleIn(0.9, function()
+        if self.kbd_dialog ~= session then return end
+        UIManager:setDirty(kbd, "partial")
+    end)
 end
 
 function KoboWebBrowser:onKeyboardRequest()
