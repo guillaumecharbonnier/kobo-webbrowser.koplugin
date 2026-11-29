@@ -119,6 +119,10 @@ case "$PRODUCT/$PLATFORM" in
     dragon*|frost*|*mxc1650*|*mx6sl*|*mk7*)
         export KB_WF_PARTIAL="${KB_WF_PARTIAL:-GL16}"
         export KB_WF_PAGE="${KB_WF_PAGE:-GL16}"
+        # Keystrokes and button presses default to DU (1-bit, cleanup deferred to a later
+        # GL16 pass) — on this panel the bar stays garbled until the next grayscale pass
+        # (sleep/wake proved it). A tiny GC16 flash per keystroke is readable at once.
+        export KB_WF_FAST="${KB_WF_FAST:-GC16}"
         export KB_FULL_EVERY_PARTIALS="${KB_FULL_EVERY_PARTIALS:-6}"
         # While these panels are new territory, log the refresh calls so the next log
         # shows which waveform each screen change used (harmless; log self-trims).
