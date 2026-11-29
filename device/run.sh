@@ -52,7 +52,50 @@ else
     export KB_EINK=fbink KB_FBINK="$FBINK"
     PLATFORM_ARG="${KB_PLATFORM:-linuxfb:fb=/dev/fb0:nographicsmodeswitch}"
 fi
-export QT_QPA_FONTDIR=/usr/local/Trolltech/QtEmbedded-4.6.2-arm/lib/fonts
+# --- Fonts (Forma fix, 0.5.2) ---------------------------------------------------
+# The Qt5 WebKit in the firmware takes its fonts from fontconfig (present on newer
+# models' rootfs) or from QT_QPA_FONTDIR. On Qt4-era rootfs (e.g. Forma, 2018) the
+# firmware fonts.conf and font dirs the plugin assumed may not exist at all, and
+# then WebKit draws every glyph as an empty box. Bundle one family inside the
+# plugin and hand fontconfig a file that layers the bundled fonts on top of
+# whatever the system has; either backend then finds something to render with.
+KB_FONTS="$DIR/fonts"
+FCONF=""
+if [ -d "$KB_FONTS" ]; then
+    FCONF=/tmp/kb-fonts.conf
+    {
+        echo '<?xml version="1.0"?>'
+        echo '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">'
+        echo '<fontconfig>'
+        echo '  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>'
+        echo "  <dir>$KB_FONTS</dir>"
+        echo '  <dir>/usr/share/fonts</dir>'
+        echo '  <dir>/usr/local/Trolltech/QtEmbedded-4.6.2-arm/lib/fonts</dir>'
+        echo '  <cachedir>/tmp/kb-fc-cache</cachedir>'
+        echo '</fontconfig>'
+    } > "$FCONF"
+    export FONTCONFIG_FILE="$FCONF"
+    export QT_QPA_FONTDIR="$KB_FONTS"
+else
+    export QT_QPA_FONTDIR=/usr/local/Trolltech/QtEmbedded-4.6.2-arm/lib/fonts
+fi
+# One-shot font probe: what can this device actually see? Written next to the KOReader
+# folder so it can be opened and synced off the device when text renders as boxes.
+{
+    echo "--- kobo-browser font probe: $(date) ---"
+    echo "platform/product: $PLATFORM / $PRODUCT"; cat /etc/version 2>&1
+    echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-<unset>} QT_QPA_FONTDIR=${QT_QPA_FONTDIR:-<unset>}"
+    for d in /etc/fonts /usr/share/fonts /usr/local/Trolltech/QtEmbedded-4.6.2-arm/lib/fonts /usr/local/Qt-5.2.1-arm/lib/fonts "$KB_FONTS"; do
+        echo "== ls $d"; ls "$d" 2>&1 | head -n 12
+    done
+    [ -f /etc/fonts/fonts.conf ] && { echo "== /etc/fonts/fonts.conf dirs:"; grep -oE '<dir>[^<]*' /etc/fonts/fonts.conf | head -n 10; }
+    echo "== fontconfig lib present? =="
+    ls /usr/local/Kobo /usr/lib /usr/local/Qt-5.2.1-arm/lib 2>/dev/null | grep -iE 'fontconfig|freetype'
+    echo "== fontconfig mentions inside Qt5Gui: $(grep -aic fontconfig /usr/local/Qt-5.2.1-arm/lib/libQt5Gui.so.5 2>/dev/null)"
+    echo "== generated $FCONF:"; cat "$FCONF" 2>&1
+    sleep 6; echo "== fc cache after startup:"; ls -l /tmp/kb-fc-cache 2>&1 | head -n 6
+} > "$KOREADER_DIR/fontprobe.txt" 2>&1 &
+# -----------------------------------------------------------------------------
 export QT_QPA_PLATFORM=kobo
 # Touch / button input devices (override with KB_TOUCH_DEV / KB_KEYS_DEV)
 export KB_TOUCH_DEV="${KB_TOUCH_DEV:-/dev/input/event1}"

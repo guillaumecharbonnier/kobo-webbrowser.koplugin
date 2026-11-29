@@ -7,6 +7,7 @@
 | Mozilla Readability 0.4.4 (transpiled to ES5) | compiled into `bin/kobo-browser` (Qt resource `js/Readability.js`) | Apache-2.0, see [src/js/LICENSE-Readability.md](src/js/LICENSE-Readability.md) |
 | QR Code generator library (C), Project Nayuki | compiled into `bin/kobo-browser` (`src/third_party/qrcodegen.c`) | MIT, see [src/third_party/LICENSE-qrcodegen.txt](src/third_party/LICENSE-qrcodegen.txt) |
 | CA certificate bundle (Mozilla root store) | `bin/ca-bundle.crt` | MPL-2.0 |
+| DejaVu Sans Regular/Bold (fallback fonts for models whose firmware has none) | `bin/fonts/` | Bitstream Vera license, see [device/fonts/LICENSE-DejaVu.txt](device/fonts/LICENSE-DejaVu.txt) |
 | Ad/tracker host list, derived from StevenBlack/hosts (rebuild with `tools/update-adblock-hosts.sh`) | `bin/adblock-hosts.txt` | MIT, see [src/third_party/LICENSE-stevenblack-hosts.txt](src/third_party/LICENSE-stevenblack-hosts.txt) |
 
 Apache-2.0, MIT and MPL-2.0 code may be combined with AGPL-3.0 code. Everything else in the zip
