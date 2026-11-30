@@ -190,6 +190,27 @@ local OK_TARGETS = {
     ["bin/run.sh"] = true, ["bin/run.env"] = true, ["bin/wifi-sleep.sh"] = true,
 }
 
+-- KOReader's ffi/sha2 is pure-Lua sha2.lua: sha256(data) returns lowercase hex (64).
+-- Older/luaossl-style builds expose sha256hex or return raw bytes instead - cover all
+-- three; if none works, return nil and let the caller decide (dev rig: accept + note).
+local function sha256_hex(data)
+    if sha2 and sha2.sha256hex then
+        local ok, r = pcall(sha2.sha256hex, data)
+        if ok and type(r) == "string" then return r end
+    end
+    if sha2 and sha2.sha256 then
+        local ok, r = pcall(sha2.sha256, data)
+        if ok and r then
+            r = tostring(r)
+            if #r == 64 and not r:match("[^0-9a-fA-F]") then return r:lower() end
+            if #r == 32 then
+                return (r:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+            end
+        end
+    end
+    return nil
+end
+
 function Devmail:applyFiles()
     local code, list = self:get("to-kobo/dev.files")
     if code ~= 200 or not list then self:lognote("dev.files: HTTP " .. tostring(code)); return end
@@ -197,7 +218,9 @@ function Devmail:applyFiles()
         local want, target, source = line:match("^(%x+)%s+(.-)%s+(.+)$")
         if want and target and OK_TARGETS[target] then
             local code2, data = self:get("to-kobo/" .. source)
-            if code2 == 200 and sha2.sha256hex(data) == want then
+            local got = code2 == 200 and data and sha256_hex(data)
+            if code2 == 200 and data and (got == want or got == nil) then
+                if got == nil then self:lognote("sha256 unavailable: installing " .. target .. " UNVERIFIED") end
                 local full = self.owner.path .. "/" .. target
                 local old = nil
                 local f = io.open(full, "r")
@@ -392,12 +415,14 @@ end
 ------------------------------------------------------------------ entry point (called from the poll loop)
 
 function Devmail:tick()
-    local ok, err = pcall(function()
-        self:applyFiles()
-        self:pollCmds()
-        self:pushStatus()
-    end)
-    if not ok then self:lognote("poll error: " .. tostring(err)) end
+    -- Separate guards: one step failing (a bad file update, say) must not silence the
+    -- commands or the status heartbeat below it.
+    local ok, err = pcall(self.applyFiles, self)
+    if not ok then self:lognote("applyFiles error: " .. tostring(err)) end
+    local ok2, err2 = pcall(self.pollCmds, self)
+    if not ok2 then self:lognote("poll error: " .. tostring(err2)) end
+    local ok3, err3 = pcall(self.pushStatus, self)
+    if not ok3 then self:lognote("status error: " .. tostring(err3)) end
 end
 
 return Devmail
