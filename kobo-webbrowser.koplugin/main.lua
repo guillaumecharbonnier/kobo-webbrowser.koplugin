@@ -337,14 +337,7 @@ function KoboWebBrowser:init()
     self.sleep_page = self.bin .. "/sleep-page.html"
     self.reader_dir = self.bin .. "/reader-tmp"
     self.settings = G_reader_settings:readSetting("kobo_webbrowser") or {}
-    -- Development mailbox (my own iteration rig): commands and file updates pulled from
-    -- the gcbio WebDAV mailbox, logs pushed back. Dormant unless the WebDAV autosync
-    -- plugin is configured and "Dev mailbox" is on. Built at first launch (it probes
-    -- the network, which has no business in KOReader's startup path). See devmail.lua.
-    local dm_path = self.path .. "/?.lua"
-    if not package.path:find(dm_path, 1, true) then
-        package.path = package.path .. ";" .. dm_path
-    end
+    -- Development mailbox (my own iteration rig): see devmail.lua, built in launch().
     -- e.g. after reinstalling the plugin (bin/ is new); not while a browser runs, whose
     -- Menu may have just changed the on/off file
     if not active then pcall(self.writeAdblockFiles, self) end
@@ -831,28 +824,41 @@ function KoboWebBrowser:askUrl()
 end
 
 -- Dev mailbox: build once per launch, retry a few times while the browser runs (Wi-Fi
--- may only come up after the browser does). Failures land in bin/devmail.log.
+-- may only come up after the browser does). devmail.lua is loaded with dofile at an
+-- absolute path (no require / package.path); every gate leaves a breadcrumb in
+-- bin/devmail.log so a silent mailbox still explains itself.
 function KoboWebBrowser:buildDevmail()
-    if self.devmail or self.settings.dev_mailbox_off then return end
-    if not G_reader_settings:readSetting("webdav_autosync_server_url") then return end
+    if self.devmail then return end
+    local function note(s)
+        local ok_log, logger2 = pcall(require, "logger")
+        if ok_log then logger2.warn("KoboWebBrowser devmail:", s) end
+        local f = io.open(self.bin .. "/devmail.log", "a")
+        if f then f:write(os.date("%m-%d %H:%M:%S "), s, "\n"); f:close() end
+    end
+    local function gate(s)
+        if not self.devmail_noted then self.devmail_noted = {}; end
+        if self.devmail_noted[s] then return end
+        self.devmail_noted[s] = true
+        note(s)
+    end
+    if self.settings.dev_mailbox_off then gate("gate: dev mailbox off in Settings") return end
+    if not G_reader_settings:readSetting("webdav_autosync_server_url") then
+        gate("gate: webdav_autosync_server_url not set")
+        return
+    end
     self.devmail_tries = (self.devmail_tries or 0) + 1
     if self.devmail_tries > 4 then return end
-    local ok, Devmail = pcall(require, "devmail")
-    if not ok then
-        logger.warn("KoboWebBrowser: devmail require failed:", Devmail)
-        local f = io.open(self.bin .. "/devmail.log", "a")
-        if f then f:write(os.date("%m-%d %H:%M:%S "), "require failed: ", tostring(Devmail), "\n"); f:close() end
+    note("build attempt " .. self.devmail_tries)
+    local ok, Devmail = pcall(dofile, self.path .. "/devmail.lua")
+    if not ok or type(Devmail) ~= "table" then
+        note("dofile failed: " .. tostring(Devmail))
         return
     end
     if self.bin then Devmail.LOG = self.bin .. "/devmail.log" end
     local ok_new, dm = pcall(Devmail.new, self)
-    if ok_new then
-        self.devmail = dm
-    else
-        logger.warn("KoboWebBrowser: devmail build failed:", dm)
-        local f = io.open(self.bin .. "/devmail.log", "a")
-        if f then f:write(os.date("%m-%d %H:%M:%S "), "build failed: ", tostring(dm), "\n"); f:close() end
-    end
+    if not ok_new then note("new() threw: " .. tostring(dm)) return end
+    self.devmail = dm
+    if dm then note("devmail ready") else note("devmail returned nil (see lines above)") end
 end
 
 function KoboWebBrowser:onLaunchKoboBrowser()
