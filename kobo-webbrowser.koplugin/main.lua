@@ -1296,10 +1296,12 @@ function KoboWebBrowser:startLiveKeyboard(kind, VirtualKeyboard)
     UIManager:show(kbd)
     logger.info("KoboWebBrowser: live keyboard,", kind, "height", kb_h)
     -- If the browser's final paint still raced the keyboard's, its keys are painted over:
-    -- once the dust settles, repaint the whole keyboard (no-op when already closed).
-    UIManager:scheduleIn(0.9, function()
+    -- once the dust settles, repaint the whole keyboard with a flashing full refresh (the
+    -- Forma panel keeps non-flashing classes ghosted on top of the browser's last frame;
+    -- the photos showed rows without labels until sleep's full flash cleaned them).
+    UIManager:scheduleIn(0.6, function()
         if self.kbd_dialog ~= session then return end
-        UIManager:setDirty(kbd, "partial")
+        UIManager:setDirty(kbd, "full")
     end)
 end
 
@@ -1633,6 +1635,10 @@ function KoboWebBrowser:stopForSleep(dev, ev, orig_power)
             self:stopBrowser(SIGKILL)
         end
         self.stopping_for_sleep = nil
+        -- Start KOReader's sleep transition from a clean white screen: it repaints its
+        -- sleep screen partially, and on this panel that composites over the browser's
+        -- last frame as a wall of ghosts (the shot for the wake screen is already saved).
+        self:flashWhite()
         self:onBrowserGone("sleep")
         -- After onBrowserGone: removeHooks puts the original power handlers back.
         self:watchForWake()
