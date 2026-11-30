@@ -1151,7 +1151,16 @@ function KoboWebBrowser:isRunning()
 end
 
 function KoboWebBrowser:poll()
-    if not self.job then return end
+    if not self.job then
+        -- The browser is gone: keep a slow mailbox poll alive for a while, so remote
+        -- commands (open/relaunch) can bring it back without the user touching anything.
+        if self.devmail and self.poll_alive and self.poll_alive > os.time() then
+            self.poll_tick = (self.poll_tick or 0) + 1
+            if self.poll_tick % 40 == 0 then self.devmail:tick() end
+            UIManager:scheduleIn(POLL_SEC, self.poll_action)
+        end
+        return
+    end
     if self.stopping_for_sleep then   -- stopForSleep takes it from here
         UIManager:scheduleIn(POLL_SEC, self.poll_action)
         return
@@ -1672,7 +1681,7 @@ function KoboWebBrowser:stopBrowser(sig, wait)
     local pid = self.job.pid
     if sig == SIGTERM then
         ffi.C.kill(pid, SIGTERM)
-        if waitGone(pid, wait) then return end
+        if waitGone(pid, wait or 3) then return end
         logger.warn("KoboWebBrowser: browser ignored SIGTERM, killing it")
     end
     os.execute("kill -KILL $(pidof kobo-browser) 2>/dev/null")
@@ -1860,6 +1869,11 @@ function KoboWebBrowser:onBrowserGone(reason)
         UIManager:scheduleIn(2, function()
             if self.devmail then self.devmail:pushLogs(os.date("exit-" .. reason .. "-%H%M%S")) end
         end)
+        if reason ~= "sleep" then
+            -- Keep the mailbox answering for 10 more minutes: remote "open" can relaunch.
+            self.poll_alive = os.time() + 600
+            UIManager:scheduleIn(POLL_SEC, self.poll_action)
+        end
     end
     -- Keep an on/off choice made in the browser's own Menu.
     if (self.settings.adblock_off == true) ~= self:adblockOff() then

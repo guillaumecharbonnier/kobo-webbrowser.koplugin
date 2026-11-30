@@ -234,7 +234,7 @@ function Devmail:cmd(line)
         if not url or not url:match("^https?://") then self:lognote("bad url: " .. arg); return end
         if owner.job then
             self:lognote("restarting browser on " .. url)
-            owner:stopBrowser(15)   -- SIGTERM; onBrowserGone cleans up
+            pcall(owner.stopBrowser, owner, 15, 8)   -- SIGTERM; onBrowserGone cleans up
             UIManager:scheduleIn(1.5, function()
                 if not owner.job then
                     local f = io.open("/tmp/kobo-webbrowser-launch", "w")
@@ -247,7 +247,7 @@ function Devmail:cmd(line)
         end
     elseif cmd == "relaunch" then
         if owner.job then
-            owner:stopBrowser(15)
+            pcall(owner.stopBrowser, owner, 15, 8)
             UIManager:scheduleIn(1.5, function()
                 if not owner.job then
                     local f = io.open("/tmp/kobo-webbrowser-launch", "w")
