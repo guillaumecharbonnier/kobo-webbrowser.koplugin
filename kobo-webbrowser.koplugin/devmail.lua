@@ -232,12 +232,30 @@ function Devmail:applyFiles()
                         os.execute("chmod 755 " .. string.format("%q", full))
                         self:lognote("updated " .. target)
                         if target:match("%.lua$") then self.lua_updated = true end
+                        if target == "devmail.lua" then self.hotswap = true end
                     end
                 end
             else
                 self:lognote("skipped " .. target .. " (HTTP " .. tostring(code2) .. " or sha mismatch)")
             end
         end
+    end
+    -- If this very module was updated, reload it now: the mailbox must start running the
+    -- new code with the next tick, not at the next KOReader restart.
+    if self.hotswap then
+        self.hotswap = nil
+        local ok, Fresh = pcall(dofile, self.owner.path .. "/devmail.lua")
+        if ok and type(Fresh) == "table" and Fresh.new then
+            local ok2, nd = pcall(Fresh.new, self.owner)
+            if ok2 and nd then
+                nd.LOG = self.LOG
+                nd.seq = self.seq          -- do not replay already-run command sets
+                self.owner.devmail = nd
+                nd:lognote("hot-swapped to fresh devmail.lua")
+                return
+            end
+        end
+        self:lognote("hotswap failed, old module stays")
     end
 end
 
@@ -270,7 +288,7 @@ function Devmail:cmd(line)
         if not url or not url:match("^https?://") then self:lognote("bad url: " .. arg); return end
         if owner.job then
             self:lognote("restarting browser on " .. url)
-            pcall(owner.stopBrowser, owner, 15, 8)   -- SIGTERM; onBrowserGone cleans up
+            pcall(owner.stopBrowser, owner, 9)     -- SIGKILL on purpose: SIGTERM is the browser's sleep-handoff signal, and a remote "open" must not put the device to sleep
             UIManager:scheduleIn(1.5, function()
                 if not owner.job then
                     local f = io.open("/tmp/kobo-webbrowser-launch", "w")
@@ -283,7 +301,7 @@ function Devmail:cmd(line)
         end
     elseif cmd == "relaunch" then
         if owner.job then
-            pcall(owner.stopBrowser, owner, 15, 8)
+            pcall(owner.stopBrowser, owner, 9)   -- SIGKILL: SIGTERM would trigger the sleep handoff
             UIManager:scheduleIn(1.5, function()
                 if not owner.job then
                     local f = io.open("/tmp/kobo-webbrowser-launch", "w")
@@ -360,8 +378,25 @@ function Devmail:devinfo(tag)
     }
     local f = io.open("/proc/uptime", "r")
     if f then parts[#parts + 1] = "uptime: " .. (f:read("*l") or ""); f:close() end
-    local wf = io.open("/sys/class/net/wlan0/operstate", "r")
-    parts[#parts + 1] = "wifi: " .. ((wf and wf:read("*l")) or "?")
+    -- Wi-Fi state: the interface is not wlan0 on all Rev E boards; take the first
+    -- non-loopback entry under /sys/class/net (KOReader's INTERFACE env wins if set).
+    local iface = os.getenv("INTERFACE")
+    if not iface and lfs then
+        local ok_dir, entries = pcall(function()
+            local t = {}
+            for name in lfs.dir("/sys/class/net") do t[#t + 1] = name end
+            return t
+        end)
+        if ok_dir then
+            table.sort(entries)
+            for _, name in ipairs(entries) do
+                if name ~= "lo" then iface = name; break end
+            end
+        end
+    end
+    iface = iface or "wlan0"
+    local wf = io.open("/sys/class/net/" .. iface .. "/operstate", "r")
+    parts[#parts + 1] = "wifi: " .. iface .. "=" .. ((wf and wf:read("*l")) or "?")
     if wf then wf:close() end
     parts[#parts + 1] = "notes:"
     for _, n in ipairs(self.notes) do parts[#parts + 1] = "  " .. n end
