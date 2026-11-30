@@ -830,6 +830,31 @@ function KoboWebBrowser:askUrl()
     dialog:onShowKeyboard()
 end
 
+-- Dev mailbox: build once per launch, retry a few times while the browser runs (Wi-Fi
+-- may only come up after the browser does). Failures land in bin/devmail.log.
+function KoboWebBrowser:buildDevmail()
+    if self.devmail or self.settings.dev_mailbox_off then return end
+    if not G_reader_settings:readSetting("webdav_autosync_server_url") then return end
+    self.devmail_tries = (self.devmail_tries or 0) + 1
+    if self.devmail_tries > 4 then return end
+    local ok, Devmail = pcall(require, "devmail")
+    if not ok then
+        logger.warn("KoboWebBrowser: devmail require failed:", Devmail)
+        local f = io.open(self.bin .. "/devmail.log", "a")
+        if f then f:write(os.date("%m-%d %H:%M:%S "), "require failed: ", tostring(Devmail), "\n"); f:close() end
+        return
+    end
+    if self.bin then Devmail.LOG = self.bin .. "/devmail.log" end
+    local ok_new, dm = pcall(Devmail.new, self)
+    if ok_new then
+        self.devmail = dm
+    else
+        logger.warn("KoboWebBrowser: devmail build failed:", dm)
+        local f = io.open(self.bin .. "/devmail.log", "a")
+        if f then f:write(os.date("%m-%d %H:%M:%S "), "build failed: ", tostring(dm), "\n"); f:close() end
+    end
+end
+
 function KoboWebBrowser:onLaunchKoboBrowser()
     self:launch()
     return true
@@ -874,14 +899,7 @@ function KoboWebBrowser:launch(extra)
     os.remove(self.handoff)
     self.resume_launch = nil
     -- Build the dev mailbox here (not at KOReader startup): it probes the network once.
-    if not self.devmail and not self.settings.dev_mailbox_off
-        and G_reader_settings:readSetting("webdav_autosync_server_url") then
-        local ok, Devmail = pcall(require, "devmail")
-        if ok and Devmail then
-            local ok_new, dm = pcall(Devmail.new, self)
-            if ok_new then self.devmail = dm end
-        end
-    end
+    self:buildDevmail()
     if self.devmail then
         -- Fresh commands before this session (open/env), and any file updates: the run.sh
         -- we are about to start re-reads bin/run.env anyway.
@@ -1136,6 +1154,8 @@ function KoboWebBrowser:poll()
         self.poll_tick = (self.poll_tick or 0) + 1
         if self.devmail and self.poll_tick % 60 == 0 then
             self.devmail:tick()   -- mailbox poll, every 15 s; guarded inside
+        elseif not self.devmail and self.poll_tick % 120 == 0 then
+            self:buildDevmail()   -- Wi-Fi may have come up late
         end
         if self.poll_tick % ACTIVITY_EVERY == 0 then
             -- Counts as user activity, so AutoSuspend doesn't sleep under the browser.

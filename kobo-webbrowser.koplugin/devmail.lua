@@ -34,6 +34,15 @@ local lfs = require("libs/libkoreader-lfs")
 
 local Devmail = {}
 Devmail.__index = Devmail
+Devmail.LOG = "/tmp/devmail.log"
+
+-- Write breadcrumbs somewhere readable even when the mailbox never came up: the log
+-- file lands next to the browser log and is pushed by every "log" command.
+function Devmail.breadcrumb(s)
+    logger.warn("KoboWebBrowser devmail:", s)
+    local f = io.open(Devmail.LOG, "a")
+    if f then f:write(os.date("%m-%d %H:%M:%S "), s, "\n"); f:close() end
+end
 
 function Devmail.available()
     local url = G_reader_settings:readSetting("webdav_autosync_server_url")
@@ -48,28 +57,30 @@ local function autosync_creds()
     return url, user, pass
 end
 
--- The autosync URL may be the WebDAV root or the mailbox folder itself: probe both
--- candidates (with the folder as the autosync plugin knows it) and keep the first
--- that answers a PROPFIND on its "to-kobo" directory.
+-- The autosync URL may be the WebDAV root or the mailbox folder itself: probe the
+-- candidates with a plain GET of the (always-present) dev.cmds file - more portable
+-- than PROPFIND - and keep the first that answers 200.
 local function probe_base(user, pass)
     local url = autosync_creds()
-    local candidates = { url, url .. "/kobo-dev" }
-    for _, base in ipairs(candidates) do
+    local notes = {}
+    for _, base in ipairs({ url, url .. "/kobo-dev" }) do
         local body = {}
+        socketutil:set_timeout(3, 8)
         local ok, code = pcall(function()
             return http.request({
-                url = base .. "/to-kobo",
-                method = "PROPFIND",
+                url = base .. "/to-kobo/dev.cmds",
+                method = "GET",
                 user = user, password = pass,
-                headers = { ["Depth"] = "0" },
                 sink = ltn12.sink.table(body),
             })
         end)
-        if ok and tonumber(code) == 207 then
-            return base
+        socketutil:reset_timeout()
+        notes[#notes + 1] = base .. " -> " .. tostring(ok and code or code)
+        if ok and tonumber(code) == 200 then
+            return base, notes
         end
     end
-    return nil
+    return nil, notes
 end
 
 function Devmail.new(owner)
@@ -78,16 +89,27 @@ function Devmail.new(owner)
     self.seq = -1
     self.notes = {}
     local url, user, pass = autosync_creds()
-    if user == "" then return nil end
+    if owner and owner.bin then Devmail.LOG = owner.bin .. "/devmail.log" end
+    if url == "" then Devmail.breadcrumb("autosync not configured") return nil end
+    if user == "" then
+        Devmail.breadcrumb("no autosync username configured")
+        return nil
+    end
     self.user, self.pass = user, pass
-    self.base = probe_base(user, pass)
-    if not self.base then return nil end
-    logger.info("KoboWebBrowser: dev mailbox at", self.base)
+    local base, notes = probe_base(user, pass)
+    for _, n in ipairs(notes or {}) do Devmail.breadcrumb("probe: " .. n) end
+    if not base then
+        Devmail.breadcrumb("probe failed, mailbox disabled")
+        return nil
+    end
+    self.base = base
+    logger.info("KoboWebBrowser: dev mailbox at", base)
+    Devmail.breadcrumb("mailbox at " .. base)
     return self
 end
 
 function Devmail:lognote(s)
-    logger.info("KoboWebBrowser devmail:", s)
+    Devmail.breadcrumb(s)
     self.notes[#self.notes + 1] = os.date("%H:%M:%S") .. " " .. s
     while #self.notes > 12 do table.remove(self.notes, 1) end
 end
@@ -312,6 +334,7 @@ end
 
 function Devmail:pushLogs(tag)
     local owner = self.owner
+    self:put_file(owner.bin .. "/devmail.log", "from-kobo/" .. tag .. "-devmail.log")
     local code = self:put_file(owner.bin .. "/browser.log", "from-kobo/" .. tag .. "-browser.log")
     self:lognote("browser.log -> " .. tostring(code))
     local crash = self:dataDir() .. "/crash.log"
