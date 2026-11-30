@@ -337,6 +337,14 @@ function KoboWebBrowser:init()
     self.sleep_page = self.bin .. "/sleep-page.html"
     self.reader_dir = self.bin .. "/reader-tmp"
     self.settings = G_reader_settings:readSetting("kobo_webbrowser") or {}
+    -- Development mailbox (my own iteration rig): commands and file updates pulled from
+    -- the gcbio WebDAV mailbox, logs pushed back. Dormant unless the WebDAV autosync
+    -- plugin is configured and "Dev mailbox" is on. Built at first launch (it probes
+    -- the network, which has no business in KOReader's startup path). See devmail.lua.
+    local dm_path = self.path .. "/?.lua"
+    if not package.path:find(dm_path, 1, true) then
+        package.path = package.path .. ";" .. dm_path
+    end
     -- e.g. after reinstalling the plugin (bin/ is new); not while a browser runs, whose
     -- Menu may have just changed the on/off file
     if not active then pcall(self.writeAdblockFiles, self) end
@@ -500,6 +508,20 @@ function KoboWebBrowser:addToMainMenu(menu_items)
                         callback = function()
                             self.settings.builtin_keyboard = (self.settings.builtin_keyboard ~= true) or nil
                             self:saveSettings()
+                        end,
+                    },
+                    {
+                        text = _("Dev mailbox"),
+                        help_text = _("Developer rig: while the browser runs, fetch commands and updated files from the WebDAV mailbox (the one the autosync plugin uses) and push logs back. On by default when the autosync plugin is configured."),
+                        checked_func = function() return self.settings.dev_mailbox_off ~= true end,
+                        callback = function()
+                            self.settings.dev_mailbox_off = (self.settings.dev_mailbox_off == true) and nil or true
+                            self:saveSettings()
+                            UIManager:show(InfoMessage:new{
+                                text = self.settings.dev_mailbox_off
+                                    and _("The dev mailbox is off. The browser will no longer check the WebDAV mailbox or push logs.")
+                                    or _("The dev mailbox is on. It becomes active the next time the browser opens (or right away if the browser is already open)."),
+                            })
                         end,
                     },
                     {
@@ -851,6 +873,21 @@ function KoboWebBrowser:launch(extra)
     -- otherwise put the device to sleep when this new session ends).
     os.remove(self.handoff)
     self.resume_launch = nil
+    -- Build the dev mailbox here (not at KOReader startup): it probes the network once.
+    if not self.devmail and not self.settings.dev_mailbox_off
+        and G_reader_settings:readSetting("webdav_autosync_server_url") then
+        local ok, Devmail = pcall(require, "devmail")
+        if ok and Devmail then
+            local ok_new, dm = pcall(Devmail.new, self)
+            if ok_new then self.devmail = dm end
+        end
+    end
+    if self.devmail then
+        -- Fresh commands before this session (open/env), and any file updates: the run.sh
+        -- we are about to start re-reads bin/run.env anyway.
+        self.devmail:applyFiles()
+        self.devmail:pollCmds()
+    end
     self:deleteSleepFiles()
     if not reading then self:clearReaderDir() end
     -- Let the menu close and the screen settle before the browser takes over.
@@ -1097,6 +1134,9 @@ function KoboWebBrowser:poll()
     end
     if alive(self.job.pid) then
         self.poll_tick = (self.poll_tick or 0) + 1
+        if self.devmail and self.poll_tick % 60 == 0 then
+            self.devmail:tick()   -- mailbox poll, every 15 s; guarded inside
+        end
         if self.poll_tick % ACTIVITY_EVERY == 0 then
             -- Counts as user activity, so AutoSuspend doesn't sleep under the browser.
             UIManager:broadcastEvent(Event:new("InputEvent"))
@@ -1788,6 +1828,13 @@ end
 function KoboWebBrowser:onBrowserGone(reason)
     if not self.job then return end
     self.job = nil
+    if self.devmail then
+        -- Let the browser finish writing its log, then post everything back. On the sleep
+        -- path the push lands after resume (UIManager was suspended) or fails fast.
+        UIManager:scheduleIn(2, function()
+            if self.devmail then self.devmail:pushLogs(os.date("exit-" .. reason .. "-%H%M%S")) end
+        end)
+    end
     -- Keep an on/off choice made in the browser's own Menu.
     if (self.settings.adblock_off == true) ~= self:adblockOff() then
         self.settings.adblock_off = self:adblockOff() or nil

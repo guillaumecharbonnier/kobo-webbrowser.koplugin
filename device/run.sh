@@ -5,6 +5,10 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG="$DIR/browser.log"
 export LD_LIBRARY_PATH=/usr/local/Kobo:/usr/local/Qt-5.2.1-arm/lib:/usr/local/Trolltech/QtEmbedded-4.6.2-arm/lib
 
+# Development knobs (dev mailbox drops this file): every default below uses ${VAR:-...},
+# so exports here win without editing this script.
+[ -f "$DIR/run.env" ] && . "$DIR/run.env"
+
 # The Kobo display plugin picks its backend (MediaTek / NXP / AllWinner) from Nickel's
 # PLATFORM / PRODUCT variables. Take them from the running system if present.
 if [ -z "$PLATFORM" ] || [ -z "$PRODUCT" ]; then

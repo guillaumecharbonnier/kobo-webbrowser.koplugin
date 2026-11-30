@@ -1,0 +1,339 @@
+-- Development mailbox: watch my own gcbio WebDAV mailbox for commands and file
+-- updates while the browser runs, and push logs/screenshots back. Credentials are
+-- reused from the WebDAV autosync plugin's settings (G_reader_settings keys
+-- "webdav_autosync_*"), so nothing new is ever written to disk. The whole module
+-- stays dormant when autosync is not configured or Settings > "Dev mailbox" is off.
+--
+-- Mailbox layout (under the mailbox root, discovered by probing):
+--   to-kobo/dev.cmds      first line "seq <N>", then one command per line; run when N grows
+--   to-kobo/dev.files     "sha256<TAB>target<TAB>source" lines; files fetched when the sha differs
+--   from-kobo/dev-status.txt   written every poll (alive proof + last results)
+--   from-kobo/<name>           everything pushLogs/push put back
+--
+-- Commands:
+--   ping                          push status now
+--   log [tag]                     push browser.log, crash.log tail, devinfo (tag names the files)
+--   shot [name]                   framebuffer screenshot pushed as from-kobo/<name>.png
+--   open <url>                    (re)launch the browser on the url
+--   relaunch                      restart the browser on its last page
+--   envrestart <url>              same as open: bin/run.env is synced before restarting
+--   file <device path>            push any readable file back
+--   filesync                      apply dev.files now
+--
+-- Targets dev.files may write (exact whitelist): main.lua, devmail.lua, _meta.lua,
+-- bin/run.sh, bin/run.env, bin/wifi-sleep.sh.
+
+local http = require("ssl.https")
+local socketutil = require("socketutil")
+local ltn12 = require("ltn12")
+local logger = require("logger")
+local Device = require("device")
+local UIManager = require("ui/uimanager")
+local sha2 = require("ffi/sha2")
+local lfs = require("libs/libkoreader-lfs")
+
+local Devmail = {}
+Devmail.__index = Devmail
+
+function Devmail.available()
+    local url = G_reader_settings:readSetting("webdav_autosync_server_url")
+    return type(url) == "string" and url ~= ""
+end
+
+local function autosync_creds()
+    local url = G_reader_settings:readSetting("webdav_autosync_server_url") or ""
+    url = url:gsub("%s+$", ""):gsub("/+$", "")
+    local user = G_reader_settings:readSetting("webdav_autosync_username") or ""
+    local pass = G_reader_settings:readSetting("webdav_autosync_password") or ""
+    return url, user, pass
+end
+
+-- The autosync URL may be the WebDAV root or the mailbox folder itself: probe both
+-- candidates (with the folder as the autosync plugin knows it) and keep the first
+-- that answers a PROPFIND on its "to-kobo" directory.
+local function probe_base(user, pass)
+    local url = autosync_creds()
+    local candidates = { url, url .. "/kobo-dev" }
+    for _, base in ipairs(candidates) do
+        local body = {}
+        local ok, code = pcall(function()
+            return http.request({
+                url = base .. "/to-kobo",
+                method = "PROPFIND",
+                user = user, password = pass,
+                headers = { ["Depth"] = "0" },
+                sink = ltn12.sink.table(body),
+            })
+        end)
+        if ok and tonumber(code) == 207 then
+            return base
+        end
+    end
+    return nil
+end
+
+function Devmail.new(owner)
+    local self = setmetatable({}, Devmail)
+    self.owner = owner
+    self.seq = -1
+    self.notes = {}
+    local url, user, pass = autosync_creds()
+    if user == "" then return nil end
+    self.user, self.pass = user, pass
+    self.base = probe_base(user, pass)
+    if not self.base then return nil end
+    logger.info("KoboWebBrowser: dev mailbox at", self.base)
+    return self
+end
+
+function Devmail:lognote(s)
+    logger.info("KoboWebBrowser devmail:", s)
+    self.notes[#self.notes + 1] = os.date("%H:%M:%S") .. " " .. s
+    while #self.notes > 12 do table.remove(self.notes, 1) end
+end
+
+function Devmail:get(remote)
+    local body = {}
+    socketutil:set_timeout(5, 20)
+    local ok, code = pcall(function()
+        return http.request({
+            url = self.base .. "/" .. remote,
+            method = "GET",
+            user = self.user, password = self.pass,
+            sink = ltn12.sink.table(body),
+        })
+    end)
+    socketutil:reset_timeout()
+    if not ok then return nil, code end
+    return tonumber(code), table.concat(body)
+end
+
+function Devmail:put_bytes(data, remote)
+    socketutil:set_timeout(5, 60)
+    local ok, code = pcall(function()
+        return http.request({
+            url = self.base .. "/" .. remote,
+            method = "PUT",
+            user = self.user, password = self.pass,
+            headers = { ["Content-Length"] = #data },
+            source = ltn12.source.string(data),
+        })
+    end)
+    socketutil:reset_timeout()
+    if not ok then return nil, code end
+    return tonumber(code)
+end
+
+function Devmail:put_file(local_path, remote)
+    local size = lfs.attributes(local_path, "size")
+    if not size then return nil, "missing " .. local_path end
+    local f = io.open(local_path, "rb")
+    if not f then return nil, "unreadable " .. local_path end
+    socketutil:set_timeout(5, 120)
+    local ok, code = pcall(function()
+        return http.request({
+            url = self.base .. "/" .. remote,
+            method = "PUT",
+            user = self.user, password = self.pass,
+            headers = { ["Content-Length"] = size },
+            source = ltn12.source.file(f),
+        })
+    end)
+    socketutil:reset_timeout()
+    pcall(function() f:close() end)
+    if not ok then return nil, code end
+    return tonumber(code)
+end
+
+------------------------------------------------------------------ files
+
+local OK_TARGETS = {
+    ["main.lua"] = true, ["devmail.lua"] = true, ["_meta.lua"] = true,
+    ["bin/run.sh"] = true, ["bin/run.env"] = true, ["bin/wifi-sleep.sh"] = true,
+}
+
+function Devmail:applyFiles()
+    local code, list = self:get("to-kobo/dev.files")
+    if code ~= 200 or not list then self:lognote("dev.files: HTTP " .. tostring(code)) return end
+    for line in list:gmatch("[^\n]+") do
+        local want, target, source = line:match("^(%x+)%s+(.-)%s+(.+)$")
+        if want and target and OK_TARGETS[target] then
+            local code2, data = self:get("to-kobo/" .. source)
+            if code2 == 200 and sha2.sha256hex(data) == want then
+                local full = self.owner.path .. "/" .. target
+                local old = nil
+                local f = io.open(full, "r")
+                if f then old = f:read("*a"); f:close() end
+                if old ~= data then
+                    local out = io.open(full, "w")
+                    if out then
+                        out:write(data); out:close()
+                        os.execute("chmod 755 " .. string.format("%q", full))
+                        self:lognote("updated " .. target)
+                        if target:match("%.lua$") then self.lua_updated = true end
+                        if target == "bin/run.env" or target == "bin/run.sh" then self.env_updated = true end
+                    end
+                end
+            else
+                self:lognote("skipped " .. target .. " (HTTP " .. tostring(code2) .. " or sha mismatch)")
+            end
+        end
+    end
+end
+
+------------------------------------------------------------------ commands
+
+function Devmail:cmd(line)
+    local cmd, arg = line:match("^(%S+)%s*(.-)$")
+    local owner = self.owner
+    if cmd == "ping" then
+        self:pushStatus()
+    elseif cmd == "log" then
+        self:pushLogs(arg ~= "" and arg or os.date("log-%H%M%S"))
+    elseif cmd == "shot" then
+        self:shot(arg ~= "" and arg or os.date("shot-%H%M%S"))
+    elseif cmd == "open" or cmd == "envrestart" then
+        local url = arg:match("^%S+")
+        if not url or not url:match("^https?://") then self:lognote("bad url: " .. arg) return end
+        if owner.job then
+            self:lognote("restarting browser on " .. url)
+            owner:stopBrowser(15)   -- SIGTERM; onBrowserGone cleans up
+            UIManager:scheduleIn(1.5, function()
+                if not owner.job then
+                    io.open("/tmp/kobo-webbrowser-launch", "w"):write(url):close()
+                end
+            end)
+        else
+            io.open("/tmp/kobo-webbrowser-launch", "w"):write(url):close()
+        end
+    elseif cmd == "relaunch" then
+        if owner.job then
+            owner:stopBrowser(15)
+            UIManager:scheduleIn(1.5, function()
+                if not owner.job then io.open("/tmp/kobo-webbrowser-launch", "w"):write("\n"):close() end
+            end)
+        else
+            io.open("/tmp/kobo-webbrowser-launch", "w"):write("\n"):close()
+        end
+    elseif cmd == "file" then
+        local path = arg:match("^%S+")
+        if path and path:match("^/") then
+            local name = path:gsub(".*/", "")
+            local code = self:put_file(path, "from-kobo/" .. name)
+            self:lognote("file " .. name .. " -> " .. tostring(code))
+        end
+    elseif cmd == "filesync" then
+        self:applyFiles()
+    else
+        self:lognote("unknown command: " .. line)
+    end
+end
+
+function Devmail:pollCmds()
+    local code, data = self:get("to-kobo/dev.cmds")
+    if code ~= 200 or not data then return end
+    local seq = tonumber(data:match("^seq%s+(%d+)"))
+    if not seq or seq <= self.seq then return end
+    self.seq = seq
+    self:lognote("running command set " .. seq)
+    for line in data:gmatch("[^\n]+") do
+        line = line:gsub("^%s+", ""):gsub("%s+$", "")
+        if line ~= "" and not line:match("^#") and not line:match("^seq%s") then
+            local ok, err = pcall(self.cmd, self, line)
+            if not ok then self:lognote("command failed: " .. line .. ": " .. tostring(err)) end
+        end
+    end
+end
+
+------------------------------------------------------------------ pushes
+
+function Devmail:tail(path, n)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local ring, count = {}, 0
+    for line in f:lines() do
+        count = count + 1
+        ring[(count - 1) % n + 1] = line
+    end
+    f:close()
+    if count == 0 then return "" end
+    local out = {}
+    for i = (count > n and count - n + 1 or 1), count do
+        out[#out + 1] = ring[(i - 1) % n + 1]
+    end
+    return table.concat(out, "\n")
+end
+
+function Devmail:dataDir()
+    local d = os.getenv("KOREADER_DIR")
+    if d and d ~= "" then return d end
+    return "/mnt/onboard/.adds/koreader"
+end
+
+function Devmail:devinfo(tag)
+    local parts = {
+        "tag: " .. tostring(tag),
+        "time: " .. os.date("%F %T"),
+        "model: " .. tostring(Device.model),
+        "device: " .. tostring(Device:info()),
+        "base: " .. tostring(self.base),
+        "seq: " .. tostring(self.seq),
+    }
+    local f = io.open("/proc/uptime", "r")
+    if f then parts[#parts + 1] = "uptime: " .. (f:read("*l") or ""); f:close() end
+    parts[#parts + 1] = "notes:"
+    for _, n in ipairs(self.notes) do parts[#parts + 1] = "  " .. n end
+    return table.concat(parts, "\n")
+end
+
+function Devmail:pushStatus()
+    self:put_bytes(self:devinfo("status"), "from-kobo/dev-status.txt")
+end
+
+function Devmail:shot(name)
+    local Screen = Device.screen
+    local path = "/tmp/opencode-shot.png"
+    os.remove(path)
+    local saved_bb = Screen.bb
+    -- The browser's hooks swap Screen.bb for an offscreen scratch buffer; shoot the real
+    -- one (the scratch holds nothing but KOReader's own suppressed widgets).
+    local hooks = self.owner.hooks
+    if hooks and hooks.bb then Screen.bb = hooks.bb end
+    local ok, err = pcall(function() Screen:shot(path) end)
+    Screen.bb = saved_bb
+    if not ok then self:lognote("shot failed: " .. tostring(err)); return end
+    if lfs.attributes(path, "size") then
+        local code = self:put_file(path, "from-kobo/" .. name .. ".png")
+        self:lognote("shot " .. name .. " -> " .. tostring(code))
+    else
+        self:lognote("shot produced no file")
+    end
+end
+
+function Devmail:pushLogs(tag)
+    local owner = self.owner
+    local code = self:put_file(owner.bin .. "/browser.log", "from-kobo/" .. tag .. "-browser.log")
+    self:lognote("browser.log -> " .. tostring(code))
+    local crash = self:dataDir() .. "/crash.log"
+    local tail_txt = self:tail(crash, 4000)
+    if tail_txt then
+        code = self:put_bytes(tail_txt, "from-kobo/" .. tag .. "-crash.log")
+        self:lognote("crash.log -> " .. tostring(code))
+    end
+    code = self:put_file(owner.log_file, "from-kobo/" .. tag .. "-launcher.log")
+    self:lognote("launcher.log -> " .. tostring(code))
+    self:put_bytes(self:devinfo(tag), "from-kobo/" .. tag .. "-devinfo.txt")
+end
+
+------------------------------------------------------------------ entry point (called from the poll loop)
+
+function Devmail:tick()
+    local ok, err = pcall(function()
+        self:applyFiles()
+        self:pollCmds()
+        self:pushStatus()
+    end)
+    if not ok then self:lognote("poll error: " .. tostring(err)) end
+end
+
+return Devmail
