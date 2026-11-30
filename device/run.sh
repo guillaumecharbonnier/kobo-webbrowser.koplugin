@@ -127,6 +127,9 @@ case "$PRODUCT/$PLATFORM" in
         # While these panels are new territory, log the refresh calls so the next log
         # shows which waveform each screen change used (harmless; log self-trims).
         export KB_EINK_LOG="${KB_EINK_LOG:-1}"
+        # Log what the CSS compatibility layer rewrites or refuses on heavy pages
+        # (Wikipedia mobile skin and friends) - tells layout messes from refresh messes.
+        export KB_CSS_COMPAT_LOG="${KB_CSS_COMPAT_LOG:-1}"
         ;;
 esac
 export KB_HOME="${KB_HOME:-https://lite.duckduckgo.com/lite/}"
