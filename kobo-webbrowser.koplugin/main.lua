@@ -1873,11 +1873,11 @@ function KoboWebBrowser:onBrowserGone(reason)
         UIManager:scheduleIn(2, function()
             if self.devmail then self.devmail:pushLogs(os.date("exit-" .. reason .. "-%H%M%S")) end
         end)
-        if reason ~= "sleep" then
-            -- Keep the mailbox answering for 10 more minutes: remote "open" can relaunch.
-            self.poll_alive = os.time() + 600
-            UIManager:scheduleIn(POLL_SEC, self.poll_action)
-        end
+        -- Keep the mailbox answering for 10 more minutes whatever the exit reason: the
+        -- "sleep" path often means the browser asked for sleep on its own timer, KOReader
+        -- may not actually suspend, and remote open must be able to bring it back.
+        self.poll_alive = os.time() + 600
+        UIManager:scheduleIn(POLL_SEC, self.poll_action)
     end
     -- Keep an on/off choice made in the browser's own Menu.
     if (self.settings.adblock_off == true) ~= self:adblockOff() then
