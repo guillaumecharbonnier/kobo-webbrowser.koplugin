@@ -290,6 +290,10 @@ local reading = nil
 local LAUNCH_REQUEST = "/tmp/kobo-webbrowser-launch"
 local latest_instance = nil
 local launch_poll_started = false
+-- Set from the moment launch() commits until the browser process exists: the watcher and
+-- the dev mailbox must not start a second, overlapping launch (two browsers, one
+-- framebuffer - both die, user lands back in the file explorer).
+local launch_in_flight = false
 
 local function lastLines(path, n)
     local f = io.open(path, "r")
@@ -355,7 +359,7 @@ function KoboWebBrowser:init()
                 if f then f:close() end
                 os.remove(LAUNCH_REQUEST)
                 local me = latest_instance
-                if me and not (active and active.job) then
+                if me and not (active and active.job) and not launch_in_flight then
                     logger.info("KoboWebBrowser: remote launch request", url)
                     local extra
                     if url:match("^https?://") then extra = { args = { url }, env = {} } end
@@ -891,6 +895,7 @@ function KoboWebBrowser:launch(extra)
         return
     end
     -- Minimized earlier: reopen on that page (with Back/Fwd), unless asked for another one.
+    launch_in_flight = true   -- everything from here commits to the scheduled run()
     local m = self.settings.minimized
     if m then
         self.settings.minimized = nil
@@ -912,14 +917,23 @@ function KoboWebBrowser:launch(extra)
     self:buildDevmail()
     if self.devmail then
         -- Fresh commands before this session (open/env), and any file updates: the run.sh
-        -- we are about to start re-reads bin/run.env anyway.
-        self.devmail:applyFiles()
-        self.devmail:pollCmds()
+        -- we are about to start re-reads bin/run.env anyway. Guarded: a mailbox bug must
+        -- never eat the browser launch (observed: tap "Open" -> straight back to the
+        -- file explorer when Wi-Fi was already on at launch).
+        self.devmail.in_launch = true   -- browser-managing commands defer themselves
+        local ok_af, err_af = pcall(self.devmail.applyFiles, self.devmail)
+        if not ok_af then self.devmail:lognote("applyFiles threw: " .. tostring(err_af)) end
+        local ok_pc, err_pc = pcall(self.devmail.pollCmds, self.devmail)
+        if not ok_pc then self.devmail:lognote("pollCmds threw: " .. tostring(err_pc)) end
     end
     self:deleteSleepFiles()
     if not reading then self:clearReaderDir() end
     -- Let the menu close and the screen settle before the browser takes over.
-    UIManager:scheduleIn(0.3, function() self:run(extra) end)
+    UIManager:scheduleIn(0.3, function()
+        launch_in_flight = false
+        self:run(extra)
+        if self.devmail then self.devmail.in_launch = nil end
+    end)
 end
 
 function KoboWebBrowser:trimLog()

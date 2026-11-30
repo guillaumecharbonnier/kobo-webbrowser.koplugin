@@ -223,6 +223,19 @@ end
 function Devmail:cmd(line)
     local cmd, arg = line:match("^(%S+)%s*(.-)$")
     local owner = self.owner
+    -- Commands that restart the browser must never fire DURING a launch: pollCmds runs
+    -- inside launch() itself, where owner.job is still nil. Writing the launch-request
+    -- file from there makes the global 3 s launch watcher start a SECOND browser beside
+    -- the one launch() is about to start - they fight over the framebuffer and both die
+    -- (this was the "tap Open -> straight back to file explorer" when Wi-Fi was already
+    -- on). Defer instead; by then the real job exists (or the launch failed and the
+    -- normal job==nil path applies).
+    if self.in_launch and owner and not owner.job
+       and (cmd == "open" or cmd == "relaunch" or cmd == "envrestart") then
+        self:lognote("deferred (launch in progress): " .. line)
+        UIManager:scheduleIn(4, function() pcall(self.cmd, self, line) end)
+        return
+    end
     if cmd == "ping" then
         self:pushStatus()
     elseif cmd == "log" then
