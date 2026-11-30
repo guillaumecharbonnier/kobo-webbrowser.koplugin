@@ -324,6 +324,9 @@ function Devmail:devinfo(tag)
     }
     local f = io.open("/proc/uptime", "r")
     if f then parts[#parts + 1] = "uptime: " .. (f:read("*l") or ""); f:close() end
+    local wf = io.open("/sys/class/net/wlan0/operstate", "r")
+    parts[#parts + 1] = "wifi: " .. ((wf and wf:read("*l")) or "?")
+    if wf then wf:close() end
     parts[#parts + 1] = "notes:"
     for _, n in ipairs(self.notes) do parts[#parts + 1] = "  " .. n end
     return table.concat(parts, "\n")

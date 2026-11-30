@@ -847,8 +847,11 @@ function KoboWebBrowser:buildDevmail()
         return
     end
     self.devmail_tries = (self.devmail_tries or 0) + 1
-    if self.devmail_tries > 4 then return end
-    note("build attempt " .. self.devmail_tries)
+    if self.devmail_tries > 40 then
+        gate("gave up after 40 attempts (restart KOReader or toggle Dev mailbox to try again)")
+        return
+    end
+    if self.devmail_tries % 10 == 0 then note("build attempt " .. self.devmail_tries) end
     local ok, Devmail = pcall(dofile, self.path .. "/devmail.lua")
     if not ok or type(Devmail) ~= "table" then
         note("dofile failed: " .. tostring(Devmail))
@@ -905,6 +908,7 @@ function KoboWebBrowser:launch(extra)
     os.remove(self.handoff)
     self.resume_launch = nil
     -- Build the dev mailbox here (not at KOReader startup): it probes the network once.
+    self.devmail_tries = 0
     self:buildDevmail()
     if self.devmail then
         -- Fresh commands before this session (open/env), and any file updates: the run.sh
