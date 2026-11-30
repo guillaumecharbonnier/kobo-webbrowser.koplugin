@@ -33,6 +33,20 @@ Devmail.LOG = "/tmp/devmail.log"
 
 local http, socketutil, ltn12, sha2, lfs, Device, UIManager
 
+-- ssl.https.request() returns 1, code, headers, status (LuaSec style) - the leading 1
+-- is success, the *second* value is the HTTP code. KOReader's own WebDAV provider
+-- skips it the same way (socket.skip(1, ...)). Everything here goes through this
+-- wrapper so the callers just get "code or nil, err".
+local function req(t)
+    local a, b, c = http.request(t)
+    if tonumber(a) == 1 then
+        if tonumber(b) then return tonumber(b) end
+        return nil, c
+    end
+    if tonumber(a) then return tonumber(a) end
+    return nil, tostring(b or a)
+end
+
 function Devmail.breadcrumb(s)
     local ok_log, logger = pcall(require, "logger")
     if ok_log then logger.warn("KoboWebBrowser devmail:", s) end
@@ -75,7 +89,7 @@ local function probe_base(user, pass)
         local body = {}
         socketutil:set_timeout(3, 8)
         local ok, code = pcall(function()
-            return http.request({
+            return req({
                 url = base .. "/to-kobo/dev.cmds",
                 method = "GET",
                 user = user, password = pass,
@@ -120,7 +134,7 @@ function Devmail:get(remote)
     local body = {}
     socketutil:set_timeout(5, 20)
     local ok, code = pcall(function()
-        return http.request({
+        return req({
             url = self.base .. "/" .. remote,
             method = "GET",
             user = self.user, password = self.pass,
@@ -129,13 +143,13 @@ function Devmail:get(remote)
     end)
     socketutil:reset_timeout()
     if not ok then return nil, code end
-    return tonumber(code), table.concat(body)
+    return tonumber(code) or code, table.concat(body)
 end
 
 function Devmail:put_bytes(data, remote)
     socketutil:set_timeout(5, 60)
     local ok, code = pcall(function()
-        return http.request({
+        return req({
             url = self.base .. "/" .. remote,
             method = "PUT",
             user = self.user, password = self.pass,
@@ -155,7 +169,7 @@ function Devmail:put_file(local_path, remote)
     if not f then return nil, "unreadable " .. local_path end
     socketutil:set_timeout(5, 120)
     local ok, code = pcall(function()
-        return http.request({
+        return req({
             url = self.base .. "/" .. remote,
             method = "PUT",
             user = self.user, password = self.pass,
